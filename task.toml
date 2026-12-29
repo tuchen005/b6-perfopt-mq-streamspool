@@ -1,0 +1,29 @@
+version = "1.0"
+
+[metadata]
+task_id = "b6-perfopt-mq-streamspool"
+problem_id = 22944
+series_item = "#13931"
+category = "B6 Performance Optimization"
+domain = "message_middleware"
+difficulty = "expert"
+author = "antigravity-forge-01"
+license = "MIT"
+ai_training_allowed = true
+
+[environment]
+python_version = "3.12+"
+dockerfile = "environment/Dockerfile"
+requirements = "environment/requirements-lock.txt"
+offline_venv_setup = "environment/setup_venv.py"
+network_access = "none"
+
+[solution]
+script = "solution/solve.sh"
+patch = "solution/reference.patch"
+
+[verifier]
+script = "tests/test.sh"
+rubric = "rubric/rubric.json"
+blocking_criteria = "rubric/blocking_criteria.json"
+timeout_sec = 180

@@ -1,0 +1,67 @@
+{
+  "target": "solution/reference.patch",
+  "passed": true,
+  "score": 1.0,
+  "rubric_passed": 16,
+  "rubric_total": 16,
+  "blocking_violations_count": 0,
+  "blocking_violations": [],
+  "metrics": {
+    "baseline_elapsed_sec": 4.042042,
+    "target_elapsed_sec": 0.110928,
+    "speedup_x": 36.44,
+    "baseline_peak_memory_mb": 76.7714,
+    "target_peak_memory_mb": 9.0481,
+    "peak_memory_reduction_pct": 88.21,
+    "bit_exact_match": true,
+    "wal_sha256": "f86da739f4e9ef98f54b767727bee71d10164feac78cacc3293f054062f2eb30",
+    "range_read_sha256": "1df815238e3ef2e2521fff6db4e03b3f0b6651cb354f85eb123baa9919136843",
+    "fanout_sha256": "5243bdedcfa77f2e47b6eea95ceafc38d4ceff6ee36eeebdfd04c279e13a9906",
+    "max_cyclomatic_complexity": 8,
+    "max_cc_function": "streamspool/wal_log.py:decode_frames",
+    "crc32_functions": [
+      "append",
+      "append_batch",
+      "decode_frame",
+      "decode_frames",
+      "encode_frame"
+    ],
+    "crc32_verify_functions": [
+      "decode_frame",
+      "decode_frames"
+    ],
+    "modified_files": [
+      "streamspool/fanout.py",
+      "streamspool/offset_index.py",
+      "streamspool/wal_log.py"
+    ],
+    "mutants": {
+      "mutant_1_skip_crc32_read_rejected": true,
+      "mutant_1_caught_by_pytest": true,
+      "mutant_1_caught_by_ast": true,
+      "mutant_2_fanout_drop_rejected": true,
+      "mutant_2_caught_by_pytest": true,
+      "mutant_2_caught_by_digest": true
+    }
+  },
+  "checks": {
+    "CQ-01": true,
+    "CQ-02": true,
+    "CQ-03": true,
+    "CQ-04": true,
+    "TQ-01": true,
+    "TQ-02": true,
+    "TQ-03": true,
+    "TQ-04": true,
+    "MS-01": true,
+    "MS-02": true,
+    "MS-03": true,
+    "MS-04": true,
+    "CS-01": true,
+    "CS-02": true,
+    "CS-03": true,
+    "CS-04": true
+  },
+  "pytest_summary": "20 passed in 0.04s",
+  "ruff_summary": "All checks passed!"
+}

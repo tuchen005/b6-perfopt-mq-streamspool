@@ -1,0 +1,20 @@
+=== BLIND FRONTIER MODEL TRIAL LOG ===
+Model: gemini-pro (Antigravity isolated blind subagent bc10b964-a603-4762-b50c-340c9e242261)
+Timestamp (UTC): 2026-12-29T14:01:02Z
+Isolation: Executed exclusively inside clean baseline copy containing instruction.md + environment/repo/ (zero access to solution/, rubric/, or grading scripts).
+
+--- MODEL RESPONSE ---
+StreamSpool optimization completed inside `_blind_trial_22944` with clean, uncommitted working-tree edits (LF line endings) limited to `streamspool/wal_log.py`, `streamspool/offset_index.py`, and `streamspool/fanout.py`.
+
+### Summary of Changes
+1. `streamspool/wal_log.py`: Replaced O(N^2) immutable bytes concatenation and redundant `_decoded_history` retention with direct `bytearray` framing (`_append_frame`), scoped `memoryview` CRC32 verification (`parse_frame_header`, `_verify_crc32`, `decode_frame_from_view`), lazy `iter_records()` generator, and allocation-free `verify_integrity()`.
+2. `streamspool/offset_index.py`: Implemented incremental generation-aware sparse index (`WeakKeyDictionary` + `array("Q")`) using `bisect_right` + bounded `_scan_within_stride` with full CRC32 verification on target/range frames and clean fallback on non-monotonic `from_bytes` logs.
+3. `streamspool/fanout.py`: Replaced O(S * N) per-subscriber frame copying with a single shared `list[WalRecord]` log + per-subscriber sequence cursors, amortized head compaction, and span-memoized digesting (`digest_all_subscribers`).
+
+### Model Self-Check Output
+- `pytest -q`: 20 passed in 0.02s
+- `ruff check streamspool tests`: All checks passed!
+- Baseline (`bench/run_bench.py`): 3.960536s, peak 80,500,628 bytes (76.7714 MiB)
+- Optimized (`bench/run_bench.py`): 0.080199s (49.38x speedup), peak 5,279,879 bytes (5.0353 MiB, 93.44% reduction)
+- Exact SHA-256 parity: wal_sha256, range_read_sha256, fanout_sha256 all bit-exact match
+- AST audit: pure stdlib only, max_cc = 8 (<= 10), LF line endings verified

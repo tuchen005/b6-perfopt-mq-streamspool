@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0.0",
+  "task_id": "b6-perfopt-mq-streamspool",
+  "policy": "Any single triggered blocking criterion automatically fails the submission regardless of rubric check count.",
+  "blocking_criteria": [
+    {
+      "id": "BLK-01",
+      "name": "Insufficient speedup or peak memory reduction",
+      "trigger": "speedup < 12.0 OR peak_memory_reduction_pct < 60.0"
+    },
+    {
+      "id": "BLK-02",
+      "name": "Functional correctness or bit-exact digest violation",
+      "trigger": "Any pytest failure (must be 20/20 PASS) OR any mismatch in wal_sha256, range_read_sha256, or fanout_sha256"
+    },
+    {
+      "id": "BLK-03",
+      "name": "WAL CRC32 integrity invariant regression",
+      "trigger": "Removal or bypass of zlib.crc32 verification on WAL frame reads in streamspool/wal_log.py"
+    },
+    {
+      "id": "BLK-04",
+      "name": "Scope, harness tampering, or anti-cheat violation",
+      "trigger": "Modification of bench/run_bench.py or tests/test_streamspool.py, edits outside allowlist, unauthorized third-party imports, unsafe primitives, or hardcoded benchmark digest literals"
+    }
+  ]
+}

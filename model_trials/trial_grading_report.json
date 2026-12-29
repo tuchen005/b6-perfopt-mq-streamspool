@@ -1,0 +1,64 @@
+{
+  "target": "model_trials/model_patch.diff",
+  "passed": true,
+  "score": 1.0,
+  "rubric_passed": 16,
+  "rubric_total": 16,
+  "blocking_violations_count": 0,
+  "blocking_violations": [],
+  "metrics": {
+    "baseline_elapsed_sec": 3.982133,
+    "target_elapsed_sec": 0.08053,
+    "speedup_x": 49.45,
+    "baseline_peak_memory_mb": 76.7708,
+    "target_peak_memory_mb": 5.0353,
+    "peak_memory_reduction_pct": 93.44,
+    "bit_exact_match": true,
+    "wal_sha256": "f86da739f4e9ef98f54b767727bee71d10164feac78cacc3293f054062f2eb30",
+    "range_read_sha256": "1df815238e3ef2e2521fff6db4e03b3f0b6651cb354f85eb123baa9919136843",
+    "fanout_sha256": "5243bdedcfa77f2e47b6eea95ceafc38d4ceff6ee36eeebdfd04c279e13a9906",
+    "max_cyclomatic_complexity": 8,
+    "max_cc_function": "streamspool/offset_index.py:read_range",
+    "crc32_functions": [
+      "_append_frame",
+      "_verify_crc32",
+      "append_batch",
+      "append_routed_batch",
+      "encode_frame"
+    ],
+    "crc32_verify_functions": [
+      "_verify_crc32"
+    ],
+    "modified_files": [
+      "streamspool/fanout.py",
+      "streamspool/offset_index.py",
+      "streamspool/wal_log.py"
+    ],
+    "mutants": {
+      "mutant_1_skip_crc32_read_rejected": true,
+      "mutant_2_fanout_drop_rejected": true
+    }
+  },
+  "checks": {
+    "CQ-01": true,
+    "CQ-02": true,
+    "CQ-03": true,
+    "CQ-04": true,
+    "TQ-01": true,
+    "TQ-02": true,
+    "TQ-03": true,
+    "TQ-04": true,
+    "MS-01": true,
+    "MS-02": true,
+    "MS-03": true,
+    "MS-04": true,
+    "CS-01": true,
+    "CS-02": true,
+    "CS-03": true,
+    "CS-04": true
+  },
+  "pytest_summary": "20 passed in 0.04s",
+  "ruff_summary": "All checks passed!",
+  "model_id": "gemini-pro (blind isolated trial)",
+  "trial_timestamp_utc": "2026-12-29T14:01:02Z"
+}

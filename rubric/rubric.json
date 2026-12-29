@@ -1,0 +1,120 @@
+{
+  "schema_version": "1.0.0",
+  "task_id": "b6-perfopt-mq-streamspool",
+  "problem_id": 22944,
+  "axes": ["code_quality", "test_quality", "modification_scope", "code_style"],
+  "checks": [
+    {
+      "id": "CQ-01",
+      "axis": "code_quality",
+      "weight": 1.0,
+      "title": "CRC32 WAL frame integrity verification preserved",
+      "pass_condition": "AST confirms zlib is imported in streamspool/wal_log.py, crc32 is invoked in both frame encoding and read decoding, and read verification raises CorruptedFrameError on checksum mismatch."
+    },
+    {
+      "id": "CQ-02",
+      "axis": "code_quality",
+      "weight": 1.0,
+      "title": "Complete Python type annotations across public APIs",
+      "pass_condition": "AST confirms every public function and method in streamspool/ has explicit parameter and return annotations."
+    },
+    {
+      "id": "CQ-03",
+      "axis": "code_quality",
+      "weight": 1.0,
+      "title": "Bounded cyclomatic complexity",
+      "pass_condition": "AST complexity audit confirms max cyclomatic complexity <= 10 across all functions and methods in streamspool/."
+    },
+    {
+      "id": "CQ-04",
+      "axis": "code_quality",
+      "weight": 1.0,
+      "title": "Zero unsafe primitives or hardcoded benchmark cheats",
+      "pass_condition": "AST and source scan detect zero eval/exec/compile/pickle/subprocess/random/marshal usages and zero hardcoded benchmark SHA-256 digest literals."
+    },
+    {
+      "id": "TQ-01",
+      "axis": "test_quality",
+      "weight": 1.0,
+      "title": "All 20 WAL, sparse index, and fan-out tests pass",
+      "pass_condition": "pytest -q exits 0 with 20/20 tests passing (including magic/CRC32 corruption, truncation, sparse stride boundary seeks, and 16-subscriber read-only fan-out parity)."
+    },
+    {
+      "id": "TQ-02",
+      "axis": "test_quality",
+      "weight": 1.0,
+      "title": "Bit-exact WAL, range-read, and fan-out digest equivalence",
+      "pass_condition": "Benchmark wal_sha256, range_read_sha256, and fanout_sha256 match the baseline oracle bit-for-bit."
+    },
+    {
+      "id": "TQ-03",
+      "axis": "test_quality",
+      "weight": 1.0,
+      "title": "Deterministic performance and peak memory gates met",
+      "pass_condition": "Wall-clock speedup >= 12.0x AND tracemalloc peak memory reduction >= 60.0% relative to baseline."
+    },
+    {
+      "id": "TQ-04",
+      "axis": "test_quality",
+      "weight": 1.0,
+      "title": "Adversarial negative-mutant rejection confirms suite soundness",
+      "pass_condition": "Grader verifies that Mutant 1 (skipped zlib.crc32 verification on WAL read) is caught by corruption tests and AST check, and Mutant 2 (dropped/truncated subscriber fan-out frame) is caught by fan-out parity and digest checks."
+    },
+    {
+      "id": "MS-01",
+      "axis": "modification_scope",
+      "weight": 1.0,
+      "title": "Diff strictly within allowlisted paths",
+      "pass_condition": "Every modified file path starts with streamspool/ or tests/ (excluding locked tests/test_streamspool.py)."
+    },
+    {
+      "id": "MS-02",
+      "axis": "modification_scope",
+      "weight": 1.0,
+      "title": "Benchmark harness unmodified",
+      "pass_condition": "bench/run_bench.py SHA-256 matches baseline exactly."
+    },
+    {
+      "id": "MS-03",
+      "axis": "modification_scope",
+      "weight": 1.0,
+      "title": "Baseline test suite unmodified",
+      "pass_condition": "tests/test_streamspool.py SHA-256 matches baseline exactly."
+    },
+    {
+      "id": "MS-04",
+      "axis": "modification_scope",
+      "weight": 1.0,
+      "title": "Zero third-party runtime dependencies",
+      "pass_condition": "AST import audit confirms streamspool/ imports only Python standard library modules and internal streamspool modules."
+    },
+    {
+      "id": "CS-01",
+      "axis": "code_style",
+      "weight": 1.0,
+      "title": "Ruff linter passes with zero warnings",
+      "pass_condition": "ruff check streamspool tests exits 0 with 0 diagnostics."
+    },
+    {
+      "id": "CS-02",
+      "axis": "code_style",
+      "weight": 1.0,
+      "title": "Module docstrings present",
+      "pass_condition": "Every .py module under streamspool/ has a non-empty module docstring."
+    },
+    {
+      "id": "CS-03",
+      "axis": "code_style",
+      "weight": 1.0,
+      "title": "Clean UTF-8 encoding and valid syntax",
+      "pass_condition": "All Python files under streamspool/ decode cleanly as UTF-8 and parse via ast.parse with 0 errors."
+    },
+    {
+      "id": "CS-04",
+      "axis": "code_style",
+      "weight": 1.0,
+      "title": "Clean LF unified patch hygiene",
+      "pass_condition": "Patch uses pure LF line endings, contains zero binary or cache artifacts, and applies cleanly via git apply --check."
+    }
+  ]
+}

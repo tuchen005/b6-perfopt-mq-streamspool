@@ -1,0 +1,560 @@
+diff --git a/streamspool/fanout.py b/streamspool/fanout.py
+index ab3903a..fb9222f 100644
+--- a/streamspool/fanout.py
++++ b/streamspool/fanout.py
+@@ -2,31 +2,48 @@
+ 
+ from __future__ import annotations
+ 
++import array
++import bisect
+ import hashlib
+ import struct
+ from collections.abc import Iterator, Sequence
++from dataclasses import dataclass
+ 
+ from streamspool.wal_log import WalRecord
+ 
+ DELIVERY_HEADER: struct.Struct = struct.Struct("!IQI")
++DELIVERY_SIZE: int = DELIVERY_HEADER.size
+ PayloadView = bytes | memoryview
+ 
+ 
++@dataclass(slots=True)
++class _WireSlab:
++    """Single shared read-only framed batch backing zero-copy subscriber views."""
++
++    start_seq: int
++    end_seq: int
++    view: memoryview
++    frame_offsets: array.array[int]
++
++
+ class FanoutDispatcher:
+-    """Broadcasts ordered WAL record batches to multiple independent subscribers."""
++    """Zero-copy memoryview multi-subscriber fan-out dispatcher."""
+ 
+     def __init__(self) -> None:
+         self._subscriber_order: list[str] = []
+-        self._queues: dict[str, list[bytes]] = {}
++        self._cursors: dict[str, int] = {}
++        self._slabs: list[_WireSlab] = []
++        self._slab_starts: list[int] = []
++        self._total_records: int = 0
+ 
+     def subscribe(self, subscriber_id: str) -> None:
+         """Register a new subscriber receiving records published from this point on."""
+         if not subscriber_id:
+             raise ValueError("subscriber_id must be a non-empty string")
+-        if subscriber_id in self._queues:
++        if subscriber_id in self._cursors:
+             raise ValueError(f"Duplicate subscriber_id: {subscriber_id}")
+         self._subscriber_order.append(subscriber_id)
+-        self._queues[subscriber_id] = []
++        self._cursors[subscriber_id] = self._total_records
+ 
+     def subscribers(self) -> tuple[str, ...]:
+         """Return registered subscriber IDs in registration order."""
+@@ -34,39 +51,82 @@ class FanoutDispatcher:
+ 
+     def pending_count(self, subscriber_id: str) -> int:
+         """Return the number of unread records queued for ``subscriber_id``."""
+-        if subscriber_id not in self._queues:
++        if subscriber_id not in self._cursors:
+             raise KeyError(f"Unknown subscriber_id: {subscriber_id}")
+-        return len(self._queues[subscriber_id])
++        return self._total_records - self._cursors[subscriber_id]
+ 
+     def publish_batch(self, records: Sequence[WalRecord]) -> int:
+-        """Dispatch ``records`` to all registered subscribers and return delivery count."""
+-        if not records or not self._subscriber_order:
++        """Dispatch ``records`` to all registered subscribers using one shared slab."""
++        count = len(records)
++        if count == 0 or not self._subscriber_order:
+             return 0
+-        # Baseline bottleneck: O(S * N) per-subscriber frame serialization & payload copying
+-        deliveries = 0
+-        for sub_id in self._subscriber_order:
+-            queue = self._queues[sub_id]
+-            for rec in records:
+-                frame = (
+-                    DELIVERY_HEADER.pack(rec.partition, rec.offset, len(rec.payload))
+-                    + rec.payload
+-                )
+-                queue.append(frame)
+-                deliveries += 1
+-        return deliveries
++
++        hdr_size = DELIVERY_SIZE
++        pack_into = DELIVERY_HEADER.pack_into
++        total_bytes = hdr_size * count + sum(len(rec.payload) for rec in records)
++        buf = bytearray(total_bytes)
++        frame_offsets: array.array[int] = array.array("I", [0]) * (count + 1)
++
++        pos = 0
++        with memoryview(buf) as bmv:
++            for idx, rec in enumerate(records):
++                payload = rec.payload
++                plen = len(payload)
++                frame_offsets[idx] = pos
++                pack_into(bmv, pos, rec.partition, rec.offset, plen)
++                data_start = pos + hdr_size
++                data_end = data_start + plen
++                bmv[data_start:data_end] = payload
++                pos = data_end
++        frame_offsets[count] = pos
++
++        start_seq = self._total_records
++        end_seq = start_seq + count
++        slab = _WireSlab(
++            start_seq=start_seq,
++            end_seq=end_seq,
++            view=memoryview(buf).toreadonly(),
++            frame_offsets=frame_offsets,
++        )
++        self._slabs.append(slab)
++        self._slab_starts.append(start_seq)
++        self._total_records = end_seq
++        return count * len(self._subscriber_order)
++
++    def _iter_from_cursor(
++        self, subscriber_id: str
++    ) -> Iterator[tuple[int, int, PayloadView]]:
++        cursor = self._cursors[subscriber_id]
++        if cursor >= self._total_records:
++            return
++
++        slab_idx = bisect.bisect_right(self._slab_starts, cursor) - 1
++        unpack_from = DELIVERY_HEADER.unpack_from
++        hdr_size = DELIVERY_SIZE
++
++        while slab_idx < len(self._slabs):
++            slab = self._slabs[slab_idx]
++            local_idx = cursor - slab.start_seq
++            local_count = slab.end_seq - slab.start_seq
++            view = slab.view
++            offsets = slab.frame_offsets
++            while local_idx < local_count:
++                f_start = offsets[local_idx]
++                f_end = offsets[local_idx + 1]
++                partition, offset, _ = unpack_from(view, f_start)
++                cursor += 1
++                self._cursors[subscriber_id] = cursor
++                yield (partition, offset, view[f_start + hdr_size : f_end])
++                local_idx += 1
++            slab_idx += 1
+ 
+     def consume_subscriber(
+         self, subscriber_id: str
+     ) -> Iterator[tuple[int, int, PayloadView]]:
+-        """Yield (partition, offset, payload) for all pending records of ``subscriber_id``."""
+-        if subscriber_id not in self._queues:
++        """Yield (partition, offset, memoryview) for all pending records."""
++        if subscriber_id not in self._cursors:
+             raise KeyError(f"Unknown subscriber_id: {subscriber_id}")
+-        pending = self._queues[subscriber_id]
+-        self._queues[subscriber_id] = []
+-        for frame in pending:
+-            partition, offset, length = DELIVERY_HEADER.unpack_from(frame, 0)
+-            payload = frame[DELIVERY_HEADER.size : DELIVERY_HEADER.size + length]
+-            yield (partition, offset, payload)
++        return self._iter_from_cursor(subscriber_id)
+ 
+     def drain_subscriber(
+         self, subscriber_id: str
+@@ -76,10 +136,23 @@ class FanoutDispatcher:
+ 
+     def digest_subscriber(self, subscriber_id: str) -> str:
+         """Consume all pending messages for ``subscriber_id`` and return SHA-256 hex digest."""
++        if subscriber_id not in self._cursors:
++            raise KeyError(f"Unknown subscriber_id: {subscriber_id}")
++
++        cursor = self._cursors[subscriber_id]
+         hasher = hashlib.sha256()
+-        for partition, offset, payload in self.consume_subscriber(subscriber_id):
+-            hasher.update(DELIVERY_HEADER.pack(partition, offset, len(payload)))
+-            hasher.update(payload)
++        if cursor < self._total_records:
++            slab_idx = bisect.bisect_right(self._slab_starts, cursor) - 1
++            update = hasher.update
++            while slab_idx < len(self._slabs):
++                slab = self._slabs[slab_idx]
++                local_start = cursor - slab.start_seq
++                byte_start = slab.frame_offsets[local_start]
++                byte_end = slab.frame_offsets[-1]
++                update(slab.view[byte_start:byte_end])
++                cursor = slab.end_seq
++                slab_idx += 1
++            self._cursors[subscriber_id] = self._total_records
+         return hasher.hexdigest()
+ 
+     def digest_all_subscribers(self) -> dict[str, str]:
+diff --git a/streamspool/offset_index.py b/streamspool/offset_index.py
+index 3cc2fcd..2fd0e38 100644
+--- a/streamspool/offset_index.py
++++ b/streamspool/offset_index.py
+@@ -2,39 +2,136 @@
+ 
+ from __future__ import annotations
+ 
+-from streamspool.wal_log import PartitionLog, WalRecord, decode_frame
++import bisect
++import weakref
++from dataclasses import dataclass, field
++
++from streamspool.wal_log import (
++    HEADER_SIZE,
++    HEADER_STRUCT,
++    MAGIC,
++    CorruptedFrameError,
++    PartitionLog,
++    WalRecord,
++    decode_frames,
++)
++
++
++@dataclass
++class _PartitionSparseState:
++    """Incrementally maintained sparse offset -> byte_position index."""
++
++    generation: int
++    indexed_bytes: int = 0
++    indexed_records: int = 0
++    offsets: list[int] = field(default_factory=list)
++    positions: list[int] = field(default_factory=list)
+ 
+ 
+ class OffsetIndex:
+-    """Offset locator and range reader over PartitionLog binary streams."""
++    """Sparse-indexed O(log N) offset locator and range reader over PartitionLog."""
+ 
+     def __init__(self, stride: int = 32) -> None:
+         if stride <= 0:
+             raise ValueError(f"stride must be >= 1, got {stride}")
+         self._stride = stride
++        self._states: weakref.WeakKeyDictionary[PartitionLog, _PartitionSparseState] = (
++            weakref.WeakKeyDictionary()
++        )
+ 
+     @property
+     def stride(self) -> int:
+         """Return configured sparse index sampling stride."""
+         return self._stride
+ 
+-    def seek_offset(self, log: PartitionLog, target_offset: int) -> int:
+-        """Return the byte position of ``target_offset`` within ``log``."""
+-        if target_offset < 0:
+-            raise IndexError(f"Offset must be non-negative, got {target_offset}")
+-        # Baseline bottleneck: O(N) linear scan with full decode & CRC32 from byte 0 on every call
+-        raw = log.raw_bytes()
+-        pos = 0
+-        total = len(raw)
+-        while pos < total:
+-            rec, next_pos = decode_frame(raw, pos, log.partition_id)
+-            if rec.offset == target_offset:
++    def _scan_tail(self, buf: bytes | bytearray, state: _PartitionSparseState) -> None:
++        total_len = len(buf)
++        pos = state.indexed_bytes
++        rec_idx = state.indexed_records
++        stride = self._stride
++        unpack_from = HEADER_STRUCT.unpack_from
++
++        while pos < total_len:
++            if pos + HEADER_SIZE > total_len:
++                raise CorruptedFrameError(f"Truncated WAL header at byte {pos}")
++            magic, offset, payload_len, _ = unpack_from(buf, pos)
++            if magic != MAGIC:
++                raise CorruptedFrameError(f"Invalid WAL magic {magic!r} at byte {pos}")
++            next_pos = pos + HEADER_SIZE + payload_len
++            if next_pos > total_len:
++                raise CorruptedFrameError(
++                    f"Truncated WAL payload at byte {pos}: need {payload_len} bytes"
++                )
++            if rec_idx % stride == 0:
++                state.offsets.append(offset)
++                state.positions.append(pos)
++            pos = next_pos
++            rec_idx += 1
++
++        state.indexed_bytes = pos
++        state.indexed_records = rec_idx
++
++    def _sync(self, log: PartitionLog) -> _PartitionSparseState:
++        buf = log.raw_buffer()
++        total_len = len(buf)
++        state = self._states.get(log)
++        if (
++            state is None
++            or state.generation != log.generation
++            or total_len < state.indexed_bytes
++        ):
++            state = _PartitionSparseState(generation=log.generation)
++            self._states[log] = state
++
++        if state.indexed_bytes < total_len:
++            self._scan_tail(buf, state)
++        return state
++
++    def _walk_to_offset(
++        self, log: PartitionLog, start_pos: int, target_offset: int
++    ) -> int:
++        buf = log.raw_buffer()
++        total_len = len(buf)
++        pos = start_pos
++        unpack_from = HEADER_STRUCT.unpack_from
++
++        while pos < total_len:
++            if pos + HEADER_SIZE > total_len:
++                raise CorruptedFrameError(f"Truncated WAL header at byte {pos}")
++            magic, offset, payload_len, _ = unpack_from(buf, pos)
++            if magic != MAGIC:
++                raise CorruptedFrameError(f"Invalid WAL magic {magic!r} at byte {pos}")
++            next_pos = pos + HEADER_SIZE + payload_len
++            if next_pos > total_len:
++                raise CorruptedFrameError(
++                    f"Truncated WAL payload at byte {pos}: need {payload_len} bytes"
++                )
++            if offset == target_offset:
+                 return pos
++            if offset > target_offset:
++                break
+             pos = next_pos
++
+         raise IndexError(
+             f"Offset {target_offset} out of range for partition {log.partition_id}"
+         )
+ 
++    def seek_offset(self, log: PartitionLog, target_offset: int) -> int:
++        """Return the byte position of ``target_offset`` within ``log``."""
++        if target_offset < 0:
++            raise IndexError(f"Offset must be non-negative, got {target_offset}")
++        state = self._sync(log)
++        if not state.offsets:
++            raise IndexError(
++                f"Offset {target_offset} out of range for partition {log.partition_id}"
++            )
++        idx = bisect.bisect_right(state.offsets, target_offset) - 1
++        if idx < 0:
++            raise IndexError(
++                f"Offset {target_offset} out of range for partition {log.partition_id}"
++            )
++        return self._walk_to_offset(log, state.positions[idx], target_offset)
++
+     def read_range(
+         self,
+         log: PartitionLog,
+@@ -54,10 +151,4 @@ class OffsetIndex:
+         except IndexError:
+             return []
+ 
+-        raw = log.raw_bytes()
+-        total = len(raw)
+-        results: list[WalRecord] = []
+-        while pos < total and len(results) < limit:
+-            rec, pos = decode_frame(raw, pos, log.partition_id)
+-            results.append(rec)
+-        return results
++        return decode_frames(log.raw_buffer(), pos, limit, log.partition_id)
+diff --git a/streamspool/wal_log.py b/streamspool/wal_log.py
+index 2f84c2e..bab5d22 100644
+--- a/streamspool/wal_log.py
++++ b/streamspool/wal_log.py
+@@ -33,10 +33,12 @@ def encode_frame(offset: int, payload: PayloadLike) -> bytes:
+     """Encode a single WAL record into binary framing with CRC32 checksum."""
+     if offset < 0:
+         raise ValueError(f"Offset must be non-negative, got {offset}")
+-    data = bytes(payload)
+-    checksum = zlib.crc32(data) & 0xFFFFFFFF
+-    header = HEADER_STRUCT.pack(MAGIC, offset, len(data), checksum)
+-    return header + data
++    plen = len(payload)
++    buf = bytearray(HEADER_SIZE + plen)
++    checksum = zlib.crc32(payload) & 0xFFFFFFFF
++    HEADER_STRUCT.pack_into(buf, 0, MAGIC, offset, plen, checksum)
++    buf[HEADER_SIZE:] = payload
++    return bytes(buf)
+ 
+ 
+ def decode_frame(
+@@ -60,16 +62,61 @@ def decode_frame(
+             f"Truncated WAL payload at byte {pos}: need {payload_len} bytes"
+         )
+ 
+-    payload = bytes(buf[payload_start:payload_end])
+-    computed_crc = zlib.crc32(payload) & 0xFFFFFFFF
+-    if computed_crc != expected_crc:
+-        raise CorruptedFrameError(
+-            f"CRC32 mismatch at offset {offset}: expected {expected_crc:#x}, got {computed_crc:#x}"
+-        )
++    with memoryview(buf) as view:
++        payload_slice = view[payload_start:payload_end]
++        computed_crc = zlib.crc32(payload_slice) & 0xFFFFFFFF
++        if computed_crc != expected_crc:
++            raise CorruptedFrameError(
++                f"CRC32 mismatch at offset {offset}: "
++                f"expected {expected_crc:#x}, got {computed_crc:#x}"
++            )
++        payload = payload_slice.tobytes()
+ 
+     return WalRecord(partition=partition_id, offset=offset, payload=payload), payload_end
+ 
+ 
++def decode_frames(
++    buf: PayloadLike,
++    start_pos: int,
++    limit: int,
++    partition_id: int = 0,
++) -> list[WalRecord]:
++    """Decode and CRC32-verify up to ``limit`` WAL frames starting at ``start_pos``."""
++    total_len = len(buf)
++    pos = start_pos
++    unpack_from = HEADER_STRUCT.unpack_from
++    crc32 = zlib.crc32
++    expected_magic = MAGIC
++    hdr_size = HEADER_SIZE
++    record_cls = WalRecord
++    results: list[WalRecord] = []
++
++    with memoryview(buf) as view:
++        while pos < total_len and len(results) < limit:
++            if pos + hdr_size > total_len:
++                raise CorruptedFrameError(f"Truncated WAL header at byte {pos}")
++            magic, offset, payload_len, expected_crc = unpack_from(view, pos)
++            if magic != expected_magic:
++                raise CorruptedFrameError(f"Invalid WAL magic {magic!r} at byte {pos}")
++            payload_start = pos + hdr_size
++            payload_end = payload_start + payload_len
++            if payload_end > total_len:
++                raise CorruptedFrameError(
++                    f"Truncated WAL payload at byte {pos}: need {payload_len} bytes"
++                )
++            payload_slice = view[payload_start:payload_end]
++            computed_crc = crc32(payload_slice) & 0xFFFFFFFF
++            if computed_crc != expected_crc:
++                raise CorruptedFrameError(
++                    f"CRC32 mismatch at offset {offset}: "
++                    f"expected {expected_crc:#x}, got {computed_crc:#x}"
++                )
++            results.append(record_cls(partition_id, offset, payload_slice.tobytes()))
++            pos = payload_end
++
++    return results
++
++
+ class PartitionLog:
+     """Single-partition append-only binary WAL log."""
+ 
+@@ -77,16 +124,15 @@ class PartitionLog:
+         if partition_id < 0:
+             raise ValueError(f"partition_id must be >= 0, got {partition_id}")
+         self._partition_id = partition_id
+-        self._buf: bytes = b""
++        self._buf: bytearray = bytearray()
+         self._next_offset: int | None = 0
+         self._generation: int = 0
+-        self._decoded_history: list[WalRecord] = []
+ 
+     @classmethod
+     def from_bytes(cls, partition_id: int, raw: bytes) -> PartitionLog:
+         """Create a PartitionLog backed by raw serialized WAL bytes."""
+         log = cls(partition_id)
+-        log._buf = bytes(raw)
++        log._buf = bytearray(raw)
+         log._next_offset = None
+         log._generation = 1
+         return log
+@@ -116,13 +162,12 @@ class PartitionLog:
+     def append(self, payload: PayloadLike) -> int:
+         """Append one payload frame to the partition and return its offset."""
+         offset = self.record_count
+-        raw_copy = bytes(bytearray(payload))
+-        frame = encode_frame(offset, raw_copy)
+-        # Baseline bottleneck: O(N^2) immutable bytes concatenation + redundant decoded history copy
+-        self._buf = self._buf + frame
+-        self._decoded_history.append(
+-            WalRecord(partition=self._partition_id, offset=offset, payload=raw_copy)
+-        )
++        plen = len(payload)
++        frame = bytearray(HEADER_SIZE + plen)
++        checksum = zlib.crc32(payload) & 0xFFFFFFFF
++        HEADER_STRUCT.pack_into(frame, 0, MAGIC, offset, plen, checksum)
++        frame[HEADER_SIZE:] = payload
++        self._buf.extend(frame)
+         self._next_offset = offset + 1
+         return offset
+ 
+@@ -131,9 +176,32 @@ class PartitionLog:
+         start_offset = self.record_count
+         if not payloads:
+             return (start_offset, start_offset)
+-        for payload in payloads:
+-            self.append(payload)
+-        return (start_offset, self.record_count)
++
++        hdr_size = HEADER_SIZE
++        total_added = hdr_size * len(payloads) + sum(map(len, payloads))
++        chunk = bytearray(total_added)
++        pack_into = HEADER_STRUCT.pack_into
++        crc32 = zlib.crc32
++        magic = MAGIC
++
++        pos = 0
++        offset = start_offset
++        with memoryview(chunk) as cmv:
++            for payload in payloads:
++                plen = len(payload)
++                pack_into(cmv, pos, magic, offset, plen, crc32(payload) & 0xFFFFFFFF)
++                data_start = pos + hdr_size
++                data_end = data_start + plen
++                cmv[data_start:data_end] = payload
++                pos = data_end
++                offset += 1
++
++        if not self._buf:
++            self._buf = chunk
++        else:
++            self._buf.extend(chunk)
++        self._next_offset = offset
++        return (start_offset, offset)
+ 
+     def raw_bytes(self) -> bytes:
+         """Return an immutable bytes copy of the serialized WAL buffer."""
+@@ -151,11 +219,10 @@ class PartitionLog:
+         """Yield all WAL records in order after verifying framing and CRC32."""
+         pos = 0
+         total = len(self._buf)
+-        records: list[WalRecord] = []
++        pid = self._partition_id
+         while pos < total:
+-            rec, pos = decode_frame(self._buf, pos, self._partition_id)
+-            records.append(rec)
+-        return iter(records)
++            rec, pos = decode_frame(self._buf, pos, pid)
++            yield rec
+ 
+     def verify_integrity(self) -> int:
+         """Verify every frame header, bounds, CRC32, and monotonic offset."""
+@@ -215,10 +282,22 @@ class PartitionedWal:
+         self, items: Sequence[tuple[int, PayloadLike]]
+     ) -> list[tuple[int, int]]:
+         """Append (partition_id, payload) pairs preserving per-partition order."""
++        if not items:
++            return []
++        grouped: dict[int, list[PayloadLike]] = {}
++        next_offsets: dict[int, int] = {}
+         assigned: list[tuple[int, int]] = []
+         for partition_id, payload in items:
+-            offset = self.append(partition_id, payload)
++            if partition_id not in grouped:
++                part = self.partition(partition_id)
++                grouped[partition_id] = []
++                next_offsets[partition_id] = part.record_count
++            offset = next_offsets[partition_id]
++            next_offsets[partition_id] = offset + 1
++            grouped[partition_id].append(payload)
+             assigned.append((partition_id, offset))
++        for partition_id, payloads in grouped.items():
++            self._partitions[partition_id].append_batch(payloads)
+         return assigned
+ 
+     def wal_sha256(self) -> str:
